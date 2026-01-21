@@ -1,115 +1,121 @@
-var request = require('request');
+/**
+ * Optimized XRPL Ledger Balance Retrieval Script
+ * Improved for Security, Performance, and Stability
+ */
 
-var API = 'https://data.ripple.com/v2/ledgers';
-var RPC = 'https://s2.ripple.com:51234';
-var account;
-var hotwallets;
-var date = '';
-var ledger;
+const axios = require('axios');
 
-console.log('');
+// Constants for XRPL API endpoints
+const DATA_API_BASE = 'https://data.ripple.com/v2/ledgers';
+const RPC_ENDPOINT = 'https://s2.ripple.com:51234';
 
-process.argv.forEach(function (d) {
-  var value = d.split(':');
-  var key = value.shift();
-  value = value.join(':');
+// State configuration
+const config = {
+  account: null,
+  hotwallets: [],
+  date: '',
+  ledger: null
+};
 
-  if (key === 'account') {
-    account = value;
+/**
+ * Parses command line arguments safely
+ */
+const parseArgs = () => {
+  process.argv.slice(2).forEach(arg => {
+    const splitIndex = arg.indexOf(':');
+    if (splitIndex === -1) return;
 
-  } else if (key === 'hotwallets') {
-    hotwallets = value.split(',');
+    const key = arg.substring(0, splitIndex);
+    const value = arg.substring(splitIndex + 1);
 
-  } else if (key = 'date') {
-    date = '/' + value;
-
-  } else if (key === 'ledger') {
-    ledger = value;
-  }
-});
-
-if (!account) {
-  console.log('account is required');
-  return;
-}
-
-if (ledger) {
-  getBalances();
-
-} else {
-  request.get({
-    url: API + date,
-    json: true
-  }, function(err, resp, body) {
-    if (err) {
-      console.log('data API error:')
-      console.log(err);
-      return;
+    switch (key) {
+      case 'account':
+        config.account = value;
+        break;
+      case 'hotwallets':
+        config.hotwallets = value.split(',');
+        break;
+      case 'date':
+        config.date = `/${value}`;
+        break;
+      case 'ledger':
+        config.ledger = value;
+        break;
     }
-
-    if (body.ledger) {
-      console.log('ledger:', body.ledger.ledger_index);
-      console.log('close time:', body.ledger.close_time_human);
-      ledger = body.ledger.ledger_index;
-      getBalances();
-
-    } else {
-      console.log(body);
-    }
-
   });
-}
+};
 
-function getBalances() {
-  request.post({
-    url: RPC,
-    json: true,
-    body: {
+/**
+ * Fetches gateway balances via XRPL RPC
+ */
+const getBalances = async (ledgerIndex) => {
+  try {
+    const response = await axios.post(RPC_ENDPOINT, {
       method: 'gateway_balances',
       params: [{
-        account: account,
-        ledger_index: ledger || "validated",
-        hotwallet: hotwallets || [],
+        account: config.account,
+        ledger_index: ledgerIndex || "validated",
+        hotwallet: config.hotwallets,
         strict: true
       }]
-    }
-  }, function (err, resp, body) {
-    if (err) {
-      console.log('rippled error:')
-      console.log(err);
+    });
+
+    const { result } = response.data;
+
+    if (!result || result.status === 'error') {
+      console.error('RPC Error:', result?.error_message || 'Unknown RPC error');
       return;
     }
 
-    if (body.result) {
-      console.log('ledger hash:', body.result.ledger_hash);
-      console.log('');
-
-      if (ledger !== body.result.ledger_index) {
-        console.log('WARINING - different ledger index:', body.result.ledger_index);
-        console.log('');
-      }
-
-      if (body.result.assets) {
-        console.log('assets:')
-        console.log(pretty(body.result.assets));
-      }
-
-      if (body.result.balances) {
-        console.log('hot wallets:')
-        console.log(pretty(body.result.balances));
-      }
-
-      if (body.result.obligations) {
-        console.log('obligations:')
-        console.log(pretty(body.result.obligations));
-      }
-    } else {
-      console.log(body);
+    console.log(`\nLedger Hash: ${result.ledger_hash}`);
+    if (config.ledger && config.ledger != result.ledger_index) {
+      console.warn(`WARNING - Ledger index mismatch: Expected ${config.ledger}, got ${result.ledger_index}`);
     }
-  });
-}
 
-function pretty(json) {
-  return JSON.stringify(json, undefined, 2)+'\n';
-}
+    const sections = ['assets', 'balances', 'obligations'];
+    sections.forEach(section => {
+      if (result[section]) {
+        console.log(`\n${section.toUpperCase()}:`);
+        console.log(JSON.stringify(result[section], null, 2));
+      }
+    });
 
+  } catch (error) {
+    console.error('Failed to connect to XRPL RPC:', error.message);
+  }
+};
+
+/**
+ * Main execution flow
+ */
+const main = async () => {
+  parseArgs();
+
+  if (!config.account) {
+    console.error('Error: account is required. Usage: account:ADDRESS');
+    return;
+  }
+
+  if (config.ledger) {
+    await getBalances(config.ledger);
+  } else {
+    try {
+      const url = `${DATA_API_BASE}${config.date}`;
+      const response = await axios.get(url);
+      const { ledger } = response.data;
+
+      if (ledger) {
+        console.log(`Ledger Index: ${ledger.ledger_index}`);
+        console.log(`Close Time: ${ledger.close_time_human}`);
+        await getBalances(ledger.ledger_index);
+      } else {
+        console.log('No ledger information found for the given date.');
+      }
+    } catch (error) {
+      console.error('Data API Error:', error.response?.data || error.message);
+    }
+  }
+};
+
+// Start script
+main();
